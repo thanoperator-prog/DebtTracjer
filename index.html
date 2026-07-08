@@ -820,6 +820,56 @@
             return assigned;
         };
 
+        const getPaymentDates = (targetYear, targetMonth, dueDay, paydays, isSplit) => {
+            let dates = [];
+            let sortedPaydays = paydays.length > 0 ? [...paydays].sort((a, b) => a - b) : [1];
+            let currYear = targetYear;
+            let currMonth = targetMonth;
+            
+            let assignedIdx = -1;
+            for (let i = sortedPaydays.length - 1; i >= 0; i--) {
+                if (sortedPaydays[i] <= dueDay) {
+                    assignedIdx = i;
+                    break;
+                }
+            }
+            
+            if (assignedIdx === -1) {
+                currMonth--;
+                if (currMonth < 0) {
+                    currMonth = 11;
+                    currYear--;
+                }
+                assignedIdx = sortedPaydays.length - 1;
+            }
+            
+            let numPayments = isSplit ? sortedPaydays.length : 1;
+            
+            for (let step = 0; step < numPayments; step++) {
+                let pDay = sortedPaydays[assignedIdx];
+                let daysInCurrMonth = new Date(currYear, currMonth + 1, 0).getDate();
+                let actualPDay = Math.min(pDay, daysInCurrMonth);
+                
+                dates.unshift({
+                    year: currYear,
+                    month: currMonth,
+                    day: actualPDay,
+                    originalPayday: pDay
+                });
+                
+                assignedIdx--;
+                if (assignedIdx < 0) {
+                    assignedIdx = sortedPaydays.length - 1;
+                    currMonth--;
+                    if (currMonth < 0) {
+                        currMonth = 11;
+                        currYear--;
+                    }
+                }
+            }
+            return dates;
+        };
+
         const updateSuggestions = () => {
             const borrowers = [...new Set(state.debts.map(d => d.borrower).filter(Boolean))];
             const names = [...new Set(state.debts.map(d => d.name).filter(Boolean))];
@@ -918,69 +968,26 @@
                         let targetMonthIndex = (startMonthNum - 1) + i;
                         let targetYear = startYear + Math.floor(targetMonthIndex / 12);
                         let actualMonth = targetMonthIndex % 12;
-                        let daysInMonth = new Date(targetYear, actualMonth + 1, 0).getDate();
+                        
+                        const generatedDates = getPaymentDates(targetYear, actualMonth, debt.dueDay, state.settings.paydays, isSplit);
 
-                        if (isSplit && state.settings.paydays.length > 0) {
-                            // Smart Split: Payments step back from the exact assigned payday
-                            const sortedPaydays = [...state.settings.paydays].sort((a,b)=>a-b);
-                            let assignedIdx = sortedPaydays.indexOf(assignedPayday);
-                            if (assignedIdx === -1) assignedIdx = sortedPaydays.length - 1;
-
-                            let cyclePayments = [];
-                            let currYear = targetYear;
-                            let currMonth = actualMonth;
-                            let currIdx = assignedIdx;
-
-                            for (let step = 0; step < sortedPaydays.length; step++) {
-                                let pDay = sortedPaydays[currIdx];
-                                let daysInCurrMonth = new Date(currYear, currMonth + 1, 0).getDate();
-                                let actualPDay = Math.min(pDay, daysInCurrMonth);
-
-                                let paymentDate = new Date(currYear, currMonth, actualPDay);
-                                let dateString = `${currYear}-${(currMonth + 1).toString().padStart(2, '0')}-${actualPDay.toString().padStart(2, '0')}`;
-                                
-                                const oldPaymentId = `${i}-${currIdx}`;
-                                const isPaid = oldPayments.find(op => op.splitId === oldPaymentId)?.isPaid || false;
-
-                                cyclePayments.unshift({
-                                    monthNumber: i + 1,
-                                    splitId: oldPaymentId,
-                                    isPaid: isPaid,
-                                    monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-                                    fullDate: dateString,
-                                    assignedPayday: pDay,
-                                    amount: paymentAmount
-                                });
-
-                                // Step backwards for the next split part
-                                currIdx--;
-                                if (currIdx < 0) {
-                                    currIdx = sortedPaydays.length - 1;
-                                    currMonth--;
-                                    if (currMonth < 0) {
-                                        currMonth = 11;
-                                        currYear--;
-                                    }
-                                }
-                            }
-                            payments.push(...cyclePayments);
-                        } else {
-                            // Non-split logic (original)
-                            let actualPayday = Math.min(assignedPayday, daysInMonth);
-                            let paymentDate = new Date(targetYear, actualMonth, actualPayday);
-                            let dateString = `${targetYear}-${(actualMonth + 1).toString().padStart(2, '0')}-${actualPayday.toString().padStart(2, '0')}`;
-                            const isPaid = (oldPayments[i] && oldPayments[i].isPaid) ? true : false;
+                        generatedDates.forEach((sd, pdIndex) => {
+                            let paymentDate = new Date(sd.year, sd.month, sd.day);
+                            let dateString = `${sd.year}-${(sd.month + 1).toString().padStart(2, '0')}-${sd.day.toString().padStart(2, '0')}`;
                             
+                            const oldPaymentId = isSplit ? `${i}-${pdIndex}` : `${i}-0`;
+                            const isPaid = oldPayments.find(op => op.splitId === oldPaymentId)?.isPaid || false;
+
                             payments.push({
                                 monthNumber: i + 1,
-                                splitId: `${i}-0`,
+                                splitId: oldPaymentId,
                                 isPaid: isPaid,
                                 monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
                                 fullDate: dateString,
-                                assignedPayday: assignedPayday,
+                                assignedPayday: sd.originalPayday,
                                 amount: paymentAmount
                             });
-                        }
+                        });
                     }
 
                     const updatedDebt = { ...debt, assignedPayday, startMonthVal, payments, isSplit };
@@ -1041,68 +1048,28 @@
                         const payments = [];
                         const paydaysCount = state.settings.paydays.length > 0 ? state.settings.paydays.length : 1;
                         const paymentAmount = isSplit ? (monthlyAmount / paydaysCount) : monthlyAmount;
-                        const oldPayments = [];
 
                         for (let i = 0; i < totalMonths; i++) {
                             let targetMonthIndex = (startMonthNum - 1) + i;
                             let targetYear = startYear + Math.floor(targetMonthIndex / 12);
                             let actualMonth = targetMonthIndex % 12;
-                            let daysInMonth = new Date(targetYear, actualMonth + 1, 0).getDate();
 
-                            if (isSplit && state.settings.paydays.length > 0) {
-                                const sortedPaydays = [...state.settings.paydays].sort((a,b)=>a-b);
-                                let assignedIdx = sortedPaydays.indexOf(assignedPayday);
-                                if (assignedIdx === -1) assignedIdx = sortedPaydays.length - 1;
+                            const generatedDates = getPaymentDates(targetYear, actualMonth, dueDay, state.settings.paydays, isSplit);
 
-                                let cyclePayments = [];
-                                let currYear = targetYear;
-                                let currMonth = actualMonth;
-                                let currIdx = assignedIdx;
-
-                                for (let step = 0; step < sortedPaydays.length; step++) {
-                                    let pDay = sortedPaydays[currIdx];
-                                    let daysInCurrMonth = new Date(currYear, currMonth + 1, 0).getDate();
-                                    let actualPDay = Math.min(pDay, daysInCurrMonth);
-
-                                    let paymentDate = new Date(currYear, currMonth, actualPDay);
-                                    let dateString = `${currYear}-${(currMonth + 1).toString().padStart(2, '0')}-${actualPDay.toString().padStart(2, '0')}`;
-                                    
-                                    cyclePayments.unshift({
-                                        monthNumber: i + 1,
-                                        splitId: `${i}-${currIdx}`,
-                                        isPaid: false,
-                                        monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-                                        fullDate: dateString,
-                                        assignedPayday: pDay,
-                                        amount: paymentAmount
-                                    });
-
-                                    currIdx--;
-                                    if (currIdx < 0) {
-                                        currIdx = sortedPaydays.length - 1;
-                                        currMonth--;
-                                        if (currMonth < 0) {
-                                            currMonth = 11;
-                                            currYear--;
-                                        }
-                                    }
-                                }
-                                payments.push(...cyclePayments);
-                            } else {
-                                let actualPayday = Math.min(assignedPayday, daysInMonth);
-                                let paymentDate = new Date(targetYear, actualMonth, actualPayday);
-                                let dateString = `${targetYear}-${(actualMonth + 1).toString().padStart(2, '0')}-${actualPayday.toString().padStart(2, '0')}`;
+                            generatedDates.forEach((sd, pdIndex) => {
+                                let paymentDate = new Date(sd.year, sd.month, sd.day);
+                                let dateString = `${sd.year}-${(sd.month + 1).toString().padStart(2, '0')}-${sd.day.toString().padStart(2, '0')}`;
                                 
                                 payments.push({
                                     monthNumber: i + 1,
-                                    splitId: `${i}-0`,
+                                    splitId: isSplit ? `${i}-${pdIndex}` : `${i}-0`,
                                     isPaid: false,
                                     monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
                                     fullDate: dateString,
-                                    assignedPayday: assignedPayday,
+                                    assignedPayday: sd.originalPayday,
                                     amount: paymentAmount
                                 });
-                            }
+                            });
                         }
 
                         const newDebt = {
@@ -1182,67 +1149,26 @@
                             let targetMonthIndex = (startMonthNum - 1) + i;
                             let targetYear = startYear + Math.floor(targetMonthIndex / 12);
                             let actualMonth = targetMonthIndex % 12;
-                            let daysInMonth = new Date(targetYear, actualMonth + 1, 0).getDate();
 
-                            if (isSplit && state.settings.paydays.length > 0) {
-                                const sortedPaydays = [...state.settings.paydays].sort((a,b)=>a-b);
-                                let assignedIdx = sortedPaydays.indexOf(assignedPayday);
-                                if (assignedIdx === -1) assignedIdx = sortedPaydays.length - 1;
+                            const generatedDates = getPaymentDates(targetYear, actualMonth, dueDay, state.settings.paydays, isSplit);
 
-                                let cyclePayments = [];
-                                let currYear = targetYear;
-                                let currMonth = actualMonth;
-                                let currIdx = assignedIdx;
-
-                                for (let step = 0; step < sortedPaydays.length; step++) {
-                                    let pDay = sortedPaydays[currIdx];
-                                    let daysInCurrMonth = new Date(currYear, currMonth + 1, 0).getDate();
-                                    let actualPDay = Math.min(pDay, daysInCurrMonth);
-
-                                    let paymentDate = new Date(currYear, currMonth, actualPDay);
-                                    let dateString = `${currYear}-${(currMonth + 1).toString().padStart(2, '0')}-${actualPDay.toString().padStart(2, '0')}`;
-                                    
-                                    const oldPaymentId = `${i}-${currIdx}`;
-                                    const isPaid = oldPayments.find(op => op.splitId === oldPaymentId)?.isPaid || false;
-
-                                    cyclePayments.unshift({
-                                        monthNumber: i + 1,
-                                        splitId: oldPaymentId,
-                                        isPaid: isPaid,
-                                        monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
-                                        fullDate: dateString,
-                                        assignedPayday: pDay,
-                                        amount: paymentAmount
-                                    });
-
-                                    currIdx--;
-                                    if (currIdx < 0) {
-                                        currIdx = sortedPaydays.length - 1;
-                                        currMonth--;
-                                        if (currMonth < 0) {
-                                            currMonth = 11;
-                                            currYear--;
-                                        }
-                                    }
-                                }
-                                payments.push(...cyclePayments);
-                            } else {
-                                let actualPayday = Math.min(assignedPayday, daysInMonth);
-                                let paymentDate = new Date(targetYear, actualMonth, actualPayday);
-                                let dateString = `${targetYear}-${(actualMonth + 1).toString().padStart(2, '0')}-${actualPayday.toString().padStart(2, '0')}`;
+                            generatedDates.forEach((sd, pdIndex) => {
+                                let paymentDate = new Date(sd.year, sd.month, sd.day);
+                                let dateString = `${sd.year}-${(sd.month + 1).toString().padStart(2, '0')}-${sd.day.toString().padStart(2, '0')}`;
                                 
-                                const isPaid = (oldPayments[i] && oldPayments[i].isPaid) ? true : false;
+                                const oldPaymentId = isSplit ? `${i}-${pdIndex}` : `${i}-0`;
+                                const isPaid = oldPayments.find(op => op.splitId === oldPaymentId)?.isPaid || false;
 
                                 payments.push({
                                     monthNumber: i + 1,
-                                    splitId: `${i}-0`,
+                                    splitId: oldPaymentId,
                                     isPaid: isPaid,
                                     monthLabel: paymentDate.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
                                     fullDate: dateString,
-                                    assignedPayday: assignedPayday,
+                                    assignedPayday: sd.originalPayday,
                                     amount: paymentAmount
                                 });
-                            }
+                            });
                         }
 
                         const updatedDebt = {
@@ -1449,17 +1375,14 @@
                 : state.debts;
 
             filteredDebts.forEach(debt => {
+                // Iterate through all unpaid payments, not just the first one
                 debt.payments.forEach((payment, index) => {
                     if (!payment.isPaid) {
                         const [pYear, pMonth, pDay] = payment.fullDate.split('-').map(Number);
                         const paymentDateStripped = stripTime(new Date(pYear, pMonth - 1, pDay));
                         
-                        let exactDueDate;
-                        if(debt.isSplit) {
-                            exactDueDate = stripTime(new Date(pYear, pMonth - 1, Math.min(payment.assignedPayday, new Date(pYear, pMonth, 0).getDate())));
-                        } else {
-                            exactDueDate = stripTime(new Date(pYear, pMonth - 1, Math.min(debt.dueDay, new Date(pYear, pMonth, 0).getDate())));
-                        }
+                        // Exact due date is precisely the scheduled payment allocation date
+                        const exactDueDate = paymentDateStripped;
                         
                         const item = { debt, payment, index };
                         const paydayGroup = payment.assignedPayday || debt.assignedPayday;
